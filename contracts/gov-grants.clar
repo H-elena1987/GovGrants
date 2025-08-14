@@ -24,12 +24,12 @@
   is-active: bool
 })
 
-(define-map applications (tuple uint principal) {
+(define-map applications {grant-id: uint, applicant: principal} {
   grant-id: uint,
   applicant: principal,
   proposal-hash: (buff 64),
   requested-amount: uint,
-  status: (string-ascii 10) ;; "pending", "approved", "rejected"
+  status: (string-ascii 10)
 })
 
 (define-map review-committee principal bool)
@@ -42,7 +42,7 @@
   (is-eq tx-sender CONTRACT-OWNER))
 
 (define-private (is-committee-member (member principal))
-  (is-some (map-get? review-committee member)))
+  (default-to false (map-get? review-committee member)))
 
 (define-private (get-next-grant-id)
   (let ((next-id (+ (var-get grant-count) u1)))
@@ -81,7 +81,7 @@
         remaining-funding: total-funding,
         is-active: true
       })
-      (stx-transfer? total-funding tx-sender (as-contract tx-sender))
+      (try! (stx-transfer? total-funding tx-sender (as-contract tx-sender)))
       (ok grant-id))))
 
 ;; @desc Submits an application for a grant
@@ -89,10 +89,11 @@
 ;; @param proposal-hash: A hash of the detailed proposal document
 ;; @param requested-amount: The amount of funding requested
 (define-public (submit-application (grant-id uint) (proposal-hash (buff 64)) (requested-amount uint))
-  (let ((grant (unwrap! (map-get? grant-programs grant-id) ERR-GRANT-NOT-FOUND)))
+  (let ((grant (unwrap! (map-get? grant-programs grant-id) ERR-GRANT-NOT-FOUND))
+        (app-key {grant-id: grant-id, applicant: tx-sender}))
     (asserts! (get is-active grant) ERR-GRANT-NOT-ACTIVE)
-    (asserts! (is-none (map-get? applications (tuple grant-id tx-sender))) ERR-ALREADY-APPLIED)
-    (map-set applications (tuple grant-id tx-sender) {
+    (asserts! (is-none (map-get? applications app-key)) ERR-ALREADY-APPLIED)
+    (map-set applications app-key {
       grant-id: grant-id,
       applicant: tx-sender,
       proposal-hash: proposal-hash,
@@ -108,18 +109,19 @@
 (define-public (review-application (grant-id uint) (applicant principal) (approve bool))
   (begin
     (asserts! (is-committee-member tx-sender) ERR-NOT-AUTHORIZED)
-    (let ((application (unwrap! (map-get? applications (tuple grant-id applicant)) ERR-APPLICATION-NOT-FOUND)))
+    (let ((app-key {grant-id: grant-id, applicant: applicant})
+          (application (unwrap! (map-get? applications app-key) ERR-APPLICATION-NOT-FOUND)))
       (asserts! (is-eq (get status application) "pending") ERR-ALREADY-REVIEWED)
       (if approve
         (let ((grant (unwrap! (map-get? grant-programs grant-id) ERR-GRANT-NOT-FOUND))
               (requested-amount (get requested-amount application)))
           (asserts! (>= (get remaining-funding grant) requested-amount) ERR-INSUFFICIENT-FUNDS)
-          (map-set applications (tuple grant-id applicant) (merge application { status: "approved" }))
+          (map-set applications app-key (merge application { status: "approved" }))
           (map-set grant-programs grant-id (merge grant { remaining-funding: (- (get remaining-funding grant) requested-amount) }))
-          (as-contract (stx-transfer? requested-amount (as-contract tx-sender) applicant))
+          (try! (as-contract (stx-transfer? requested-amount tx-sender applicant)))
           (ok "Application approved and funds disbursed."))
         (begin
-          (map-set applications (tuple grant-id applicant) (merge application { status: "rejected" }))
+          (map-set applications app-key (merge application { status: "rejected" }))
           (ok "Application rejected."))))))
 
 ;; --- Read-Only Functions ---
@@ -133,9 +135,13 @@
 ;; @param grant-id: The ID of the grant
 ;; @param applicant: The principal of the applicant
 (define-read-only (get-application-details (grant-id uint) (applicant principal))
-  (map-get? applications (tuple grant-id applicant)))
+  (map-get? applications {grant-id: grant-id, applicant: applicant}))
 
 ;; @desc Checks if a principal is a committee member
 ;; @param member: The principal to check
 (define-read-only (is-committee-member-query (member principal))
   (is-committee-member member))
+
+;; @desc Gets the current grant count
+(define-read-only (get-grant-count)
+  (var-get grant-count))
