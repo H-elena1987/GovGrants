@@ -14,6 +14,8 @@
 (define-constant ERR-INSUFFICIENT-FUNDS (err u205))
 (define-constant ERR-INVALID-STATUS (err u206))
 (define-constant ERR-ALREADY-REVIEWED (err u207))
+(define-constant ERR-INVALID-INPUT (err u208))
+(define-constant ERR-INVALID-AMOUNT (err u209))
 
 (define-map grant-programs uint {
   id: uint,
@@ -49,6 +51,15 @@
     (var-set grant-count next-id)
     next-id))
 
+(define-private (is-valid-principal (p principal))
+  (not (is-eq p 'ST1PQHQKV0RJXZFY1DGX8MNSNYVE3VGZJSRTPGZGM)))
+
+(define-private (is-valid-amount (amount uint))
+  (and (> amount u0) (<= amount u1000000000000))) ;; Max 1 trillion microSTX
+
+(define-private (is-valid-title (title (string-utf8 256)))
+  (and (> (len title) u0) (<= (len title) u256)))
+
 ;; --- Public Functions ---
 
 ;; @desc Initializes the contract by setting the first committee member (the owner)
@@ -63,6 +74,7 @@
 (define-public (add-committee-member (member principal))
   (begin
     (asserts! (is-owner) ERR-NOT-AUTHORIZED)
+    (asserts! (is-valid-principal member) ERR-INVALID-INPUT)
     (map-set review-committee member true)
     (ok true)))
 
@@ -71,6 +83,8 @@
 ;; @param total-funding: The total amount of STX allocated to this program
 (define-public (create-grant-program (title (string-utf8 256)) (total-funding uint))
   (begin
+    (asserts! (is-valid-title title) ERR-INVALID-INPUT)
+    (asserts! (is-valid-amount total-funding) ERR-INVALID-AMOUNT)
     (asserts! (> (stx-get-balance tx-sender) total-funding) ERR-INSUFFICIENT-FUNDS)
     (let ((grant-id (get-next-grant-id)))
       (map-set grant-programs grant-id {
@@ -92,6 +106,8 @@
   (let ((grant (unwrap! (map-get? grant-programs grant-id) ERR-GRANT-NOT-FOUND))
         (app-key {grant-id: grant-id, applicant: tx-sender}))
     (asserts! (get is-active grant) ERR-GRANT-NOT-ACTIVE)
+    (asserts! (is-valid-amount requested-amount) ERR-INVALID-AMOUNT)
+    (asserts! (> (len proposal-hash) u0) ERR-INVALID-INPUT)
     (asserts! (is-none (map-get? applications app-key)) ERR-ALREADY-APPLIED)
     (map-set applications app-key {
       grant-id: grant-id,
@@ -109,6 +125,7 @@
 (define-public (review-application (grant-id uint) (applicant principal) (approve bool))
   (begin
     (asserts! (is-committee-member tx-sender) ERR-NOT-AUTHORIZED)
+    (asserts! (is-valid-principal applicant) ERR-INVALID-INPUT)
     (let ((app-key {grant-id: grant-id, applicant: applicant})
           (application (unwrap! (map-get? applications app-key) ERR-APPLICATION-NOT-FOUND)))
       (asserts! (is-eq (get status application) "pending") ERR-ALREADY-REVIEWED)
